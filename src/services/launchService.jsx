@@ -35,98 +35,129 @@
 // launchService.jsx
 // launchService - handles real indexer POST and simulation fallback
 // launchService.jsx - tries on-chain -> indexer POST -> simulate
-import { INDEXER_URL, LAUNCHPAD_ADDRESS } from "../config";
-import LAUNCHPAD_ABI from "../abi/LaunchPadABI.json"; // ensure this exists in frontend/src/abi
+// launchService.jsx (REAL ON-CHAIN LAUNCH + INDEXER SAVE + FALLBACK)
+// launchService.jsx
 import { ethers } from "ethers";
-
-/**
- * 1) If wallet available: call contract.emitTestLaunch(token, supply, liquidity, unlockTime)
- * 2) POST to indexer /tokens
- * 3) fallback simulation response if needed
- */
+import { INDEXER_URL, LAUNCHPAD_ADDRESS } from "../config";
+import ABI from "../abi/LaunchPadABI.json";
 
 async function postToIndexer(payload) {
   const res = await fetch(`${INDEXER_URL}/tokens`, {
     method: "POST",
-    headers: { "Content-Type":"application/json" },
-    body: JSON.stringify(payload)
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
   });
-  if (!res.ok) {
-    const text = await res.text().catch(()=>"");
-    throw new Error("Indexer error: " + text);
-  }
   return res.json();
 }
 
-export async function launchFairToken(payload) {
-  // Ensure tokenAddress present
-  if (!payload.tokenAddress) payload.tokenAddress = "0xSIM" + Math.random().toString(16).slice(2,10);
-
-  // Default unlockTime
-  if (!payload.unlockTime) {
-    payload.unlockTime = Math.floor(Date.now()/1000) + (payload.lockMonths || 6) * 30 * 86400;
-  }
-
-  // try on-chain first (if wallet present)
+export async function launchOnChain({
+  tokenAddress,
+  supply,
+  liquidity,
+  unlock
+}) {
   try {
-    if (window.ethereum?.request && LAUNCHPAD_ADDRESS && LAUNCHPAD_ABI) {
-      const provider = new ethers.BrowserProvider(window.ethereum);
-      const signer = await provider.getSigner();
-      const contract = new ethers.Contract(LAUNCHPAD_ADDRESS, LAUNCHPAD_ABI, signer);
-
-      // user approval: call emitTestLaunch for demo (requires gas)
-      const tx = await contract.emitTestLaunch(
-        payload.tokenAddress,
-        BigInt(payload.totalSupply || 0),
-        BigInt(payload.liquidityQIE || 0),
-        BigInt(payload.unlockTime || 0)
-      );
-      await tx.wait(1); // wait one confirmation
-
-      // after tx confirmed, we now POST to indexer
-      try {
-        return await postToIndexer(payload);
-      } catch (e) {
-        // indexer failed — but on-chain happened, return on-chain info
-        return { ok: true, onchain: true, tokenAddress: payload.tokenAddress };
-      }
+    if (!window.qiewallet) {
+      throw new Error("QIE Wallet not detected");
     }
-  } catch (err) {
-    console.warn("On-chain call failed or user rejected:", err?.message || err);
-    // fall back to indexer POST
-  }
 
-  // try indexer
-  try {
-    return await postToIndexer(payload);
+    // correct provider for QIE Wallet
+    const provider = new ethers.BrowserProvider(window.qiewallet);
+    const signer = await provider.getSigner();
+
+    const contract = new ethers.Contract(
+      LAUNCHPAD_ADDRESS,
+      LAUNCHPAD_ABI,
+      signer
+    );
+
+    const tx = await contract.emitTestLaunch(
+      tokenAddress,
+      supply,
+      liquidity,
+      unlock
+    );
+
+    console.log("⏳ Waiting for confirmation…");
+    const receipt = await tx.wait();
+
+    let launchEvent = null;
+
+    for (const log of receipt.logs) {
+      try {
+        const parsed = contract.interface.parseLog(log);
+        if (parsed.name === "Launched") {
+          launchEvent = parsed.args;
+          break;
+        }
+      } catch {}
+    }
+
+    if (!launchEvent) throw new Error("Launch event not found!");
+
+    return {
+      owner: launchEvent.owner,
+      tokenAddress: launchEvent.token,
+      supply: launchEvent.supply.toString(),
+      liquidity: launchEvent.liquidity.toString(),
+      unlock: launchEvent.unlock.toString(),
+    };
   } catch (err) {
-    console.warn("Indexer POST failed:", err?.message || err);
-    // fallback to simulate
-    return { ok: true, address: payload.tokenAddress, token: payload };
+    console.error("On-chain launch failed:", err);
+    throw err;
   }
 }
 
-/**
- * simulateLaunch kept for legacy UI that calls simulateLaunch
- */
-export async function simulateLaunch(name, symbol, totalSupply=1000000, realAsset=false) {
-  const addr = "0xSIM" + Math.random().toString(16).slice(2,10);
-  const owner = (window.ethereum?.request && (await window.ethereum.request({ method: "eth_accounts" }))?.[0]) || "0xSIMOWNER";
+// Keep existing functions for backward compatibility
+export async function launchRealToken({ name, symbol, totalSupply, liquidityQIE, lockMonths }) {
+  let provider, signer, contract;
 
-  const payload = {
-    tokenAddress: addr,
-    owner,
-    name, symbol,
-    totalSupply: Number(totalSupply) || 1000000,
-    liquidityQIE: 100,
-    lockMonths: realAsset ? 12 : 6,
-    unlockTime: Math.floor(Date.now()/1000) + (realAsset ? 12 : 6) * 30 * 86400,
-    trustScore: 2,
-    imageCid: ""
-  };
   try {
-    const r = await postToIndexer(payload);
-    if (r.ok) return { ok: true, tokenAddress: addr };
-  } catch {}
-  return { ok: true, address: addr, token: payload };
+    provider = new ethers.BrowserProvider(window.ethereum);
+    signer = await provider.getSigner();
+    contract = new ethers.Contract(LAUNCHPAD_ADDRESS, ABI, signer);
+  } catch (err) {
+    console.warn("Wallet unavailable:", err);
+    return { ok: false, error: "Wallet not connected" };
+  }
+
+  try {
+    // CALL THE REAL QIE CHAIN METHOD
+    const tx = await contract.launchToken(
+      name,
+      symbol,
+      BigInt(totalSupply),
+      BigInt(liquidityQIE),
+      BigInt(lockMonths)
+    );
+
+    const receipt = await tx.wait();
+
+    // Extract tokenAddress from logs
+    const evt = receipt.logs.find(l => l.topics[0] === ethers.id("Launched(address,address,uint256,uint256,uint256,uint256)"));
+
+    let parsed;
+    if (evt) parsed = contract.interface.parseLog(evt);
+
+    const tokenAddress = parsed?.args?.token;
+
+    const payload = {
+      tokenAddress,
+      name,
+      symbol,
+      totalSupply,
+      liquidityQIE,
+      lockMonths,
+      unlockTime: Math.floor(Date.now() / 1000) + lockMonths * 30 * 86400,
+      trustScore: 3,
+    };
+
+    await postToIndexer(payload);
+
+    return { ok: true, tokenAddress };
+
+  } catch (err) {
+    console.error("Real launch failed:", err);
+    return { ok: false, error: err.message };
+  }
 }

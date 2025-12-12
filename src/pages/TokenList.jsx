@@ -6,6 +6,23 @@ export default function TokenList() {
   const [tokens, setTokens] = useState([]);
   const [loading, setLoading] = useState(true);
 
+  function getCache(key) {
+    try {
+      const item = localStorage.getItem(key);
+      return item ? JSON.parse(item) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function setCache(key, data) {
+    try {
+      localStorage.setItem(key, JSON.stringify(data));
+    } catch {
+      // ignore storage errors
+    }
+  }
+
   async function fetchTokens() {
     setLoading(true);
     try {
@@ -22,7 +39,17 @@ export default function TokenList() {
   }
 
   useEffect(() => {
-    fetchTokens();
+    async function load() {
+      const cached = getCache("tokens");
+      if (cached) setTokens(cached);
+
+      const res = await fetch(`${INDEXER_URL}/tokens`);
+      const fresh = await res.json();
+      setTokens(fresh);
+      setCache("tokens", fresh);
+    }
+    load();
+
     const t = setInterval(fetchTokens, 5000); // refresh
     return () => clearInterval(t);
   }, []);

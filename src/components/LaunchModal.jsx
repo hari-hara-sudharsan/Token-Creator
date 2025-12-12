@@ -216,10 +216,12 @@
 // src/components/LaunchModal.jsx
 // frontend/src/components/LaunchModal.jsx
 // LaunchModal.jsx
+// LaunchModal.jsx
 import React, { useState } from "react";
 import confetti from "canvas-confetti";
-import { simulateLaunch, launchFairToken } from "../services/launchService";
+import { launchOnChain } from "../services/launchService";
 import { useNavigate } from "react-router-dom";
+import { INDEXER_URL } from "../config";
 
 export default function LaunchModal({ onClose }) {
   const nav = useNavigate();
@@ -234,16 +236,32 @@ export default function LaunchModal({ onClose }) {
   async function handleLaunch() {
     setLoading(true);
     try {
-      // First attempt real indexer POST (if indexer active) else fallback to simulate
-      const res = await launchFairToken({
-        name,
-        symbol,
-        totalSupply: Number(supply),
-        lockMonths: Number(lockMonths),
-        realAsset,
-      }).catch(async (err) => {
-        // fallback to simulate mode
-        return simulateLaunch(name, symbol, supply, realAsset);
+      const tokenAddress = "0x" + Math.random().toString(16).slice(2, 42); // demo address
+      const liquidity = Math.floor(Math.random() * 1000) + 100; // demo liquidity
+      const unlock = Math.floor(Date.now() / 1000) + Number(lockMonths) * 30 * 86400;
+
+      // 1. Launch on-chain first
+      const result = await launchOnChain({
+        tokenAddress,
+        supply: Number(supply),
+        liquidity,
+        unlock,
+        //signer: window.ethereum
+      });
+
+      // 2. POST result to indexer
+      await fetch(`${INDEXER_URL}/tokens`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...result,
+          name,
+          symbol,
+          totalSupply: supply,
+          lockMonths: Number(lockMonths),
+          liquidityQIE: liquidity,
+          unlockTime: unlock
+        }),
       });
 
       confetti({ particleCount: 150, spread: 100, scalar: 1.5 });
@@ -251,8 +269,8 @@ export default function LaunchModal({ onClose }) {
 
       setTimeout(() => {
         onClose?.();
-        if (res?.tokenAddress || res?.address) {
-          const addr = res.tokenAddress || res.address;
+        if (result?.tokenAddress || result?.address) {
+          const addr = result.tokenAddress || result.address;
           nav(`/token/${addr}`);
         } else {
           nav("/");
