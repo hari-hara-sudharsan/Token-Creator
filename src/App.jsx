@@ -326,26 +326,31 @@ export default function App() {
 //   );
 // }
 // frontend/src/App.jsx (only core snippet)
+// App.jsx
+import React, { useState } from "react";
 import { Routes, Route } from "react-router-dom";
 import NavBar from "./components/NavBar";
 import TokenList from "./pages/TokenList";
-import LaunchModal from "./components/LaunchModal";
 import TokenPage from "./pages/TokenPage";
+import LaunchModal from "./components/LaunchModal";
 
 export default function App() {
+  const [launchOpen, setLaunchOpen] = useState(false);
+
   return (
-    <>
-     
-      <Routes>
-  <Route path="/" element={<TokenList />} />
-  <Route path="/launch" element={<LaunchModal />} />
-  <Route path="/token/:address" element={<TokenPage />} />
-</Routes>
-    </>
+    <div className="app-root">
+      <NavBar onOpenLaunch={() => setLaunchOpen(true)} />
+      <main className="container">
+        <Routes>
+          <Route path="/" element={<TokenList />} />
+          <Route path="/token/:address" element={<TokenPage />} />
+        </Routes>
+      </main>
+
+      {launchOpen && <LaunchModal onClose={() => setLaunchOpen(false)} />}
+    </div>
   );
 }
-
-
 
 
 /*

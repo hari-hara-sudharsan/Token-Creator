@@ -221,162 +221,153 @@
 // TokenPage.jsx
 // src/pages/TokenPage.jsx
 // frontend/src/pages/TokenPage.jsx
-import { useEffect, useState } from "react";
+// TokenPage.jsx
+import React, { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
-import { getToken } from "../services/indexerApi";
+import { INDEXER_URL, IPFS_GATEWAY } from "../config";
+import LockTimer from "../components/LockTimer";
 import TrustBadge from "../components/TrustBadge";
+import Sparkline from "../components/Sparkline";
+import confetti from "canvas-confetti";
 
 export default function TokenPage() {
   const { address } = useParams();
   const [token, setToken] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [now, setNow] = useState(() => Math.floor(Date.now() / 1000));
 
-  // auto-burn demo (1% every 5s)
+  async function fetchToken() {
+    setLoading(true);
+    try {
+      const r = await fetch(`${INDEXER_URL}/tokens/${address}`);
+      if (!r.ok) {
+        // fallback: try tokens list
+        const list = await (await fetch(`${INDEXER_URL}/tokens`)).json().catch(() => []);
+        const arr = Array.isArray(list) 
+          ? list 
+          : (Array.isArray(list.tokens) ? list.tokens : Object.values(list || {}));
+        const found = arr.find(
+          (x) => (x.tokenAddress || x.address || "").toLowerCase() === address.toLowerCase()
+        );
+        if (!found) {
+          setToken(null);
+          setLoading(false);
+          console.warn("Token not found");
+          return;
+        } else {
+          setToken(found);
+        }
+      } else {
+        const d = await r.json();
+        setToken(d);
+      }
+    } catch (err) {
+      console.error(err);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    fetchToken();
+    const id = setInterval(fetchToken, 5000);
+    return () => clearInterval(id);
+    // eslint-disable-next-line
+  }, [address]);
+
+  // Demo auto-burn effect: reduce supply slowly (UI only)
   useEffect(() => {
     if (!token) return;
     const t = setInterval(() => {
-      setToken((tk) => {
-        if (!tk) return tk;
-        return {
-          ...tk,
-          totalSupply: Math.floor(Number(tk.totalSupply) * 0.99),
-        };
-      });
+      setToken((prev) =>
+        prev
+          ? { ...prev, totalSupply: Math.max(1, Math.floor((Number(prev.totalSupply) || 0) * 0.99)) }
+          : prev
+      );
     }, 5000);
     return () => clearInterval(t);
   }, [token]);
 
-  // tick every second for lock countdown
-  useEffect(() => {
-    const id = setInterval(() => {
-      setNow(Math.floor(Date.now() / 1000));
-    }, 1000);
-    return () => clearInterval(id);
-  }, []);
+  if (loading) return <div className="loader">Loading token…</div>;
+  if (!token) return <div className="empty">Token not found</div>;
 
-  // initial load
-  useEffect(() => {
-    let mounted = true;
-    async function load() {
-      try {
-        const data = await getToken(address);
-        if (mounted) setToken(data);
-      } catch (e) {
-        console.error(e);
-      } finally {
-        if (mounted) setLoading(false);
-      }
-    }
-    load();
-    return () => {
-      mounted = false;
-    };
-  }, [address]);
+  const img = token.imageCid ? IPFS_GATEWAY(token.imageCid) : null;
+  const liquidity = Number(token.liquidityQIE || 0);
 
-  if (loading) return <div className="p-6">Loading token...</div>;
-  if (!token) return <div className="p-6">Token not found</div>;
+  function handleBurnLP() {
+    // for demo: show confetti and change flag
+    confetti();
+    alert("Burn LP (demo) - this would call the contract in production.");
+  }
 
-  const unlockTs = token.unlockTime || 0;
-  const secondsLeft = Math.max(0, unlockTs - now);
-  const isLocked = secondsLeft > 0;
-
-  const days = Math.floor(secondsLeft / 86400);
-  const hours = Math.floor((secondsLeft % 86400) / 3600);
-  const minutes = Math.floor((secondsLeft % 3600) / 60);
-  const seconds = secondsLeft % 60;
-
-  const hasUnlockTime = !!token.unlockTime;
-  const unlockDateLabel = hasUnlockTime
-    ? new Date(token.unlockTime * 1000).toLocaleString()
-    : "—";
+  const refLink = `${window.location.origin}/?ref=${token.tokenAddress || address}`;
 
   return (
-    <div className="p-6 max-w-4xl mx-auto">
-      <div className="flex gap-6">
-        <div className="w-32 h-32 rounded-xl bg-gray-800 flex items-center justify-center">
-          {token.imageCid ? (
-            <img
-              src={`https://ipfs.io/ipfs/${token.imageCid}`}
-              alt="token"
-              className="w-full h-full object-cover rounded-xl"
-            />
-          ) : (
-            <div className="text-white">
-              {(token.symbol || "TOK").slice(0, 3)}
-            </div>
-          )}
+    <div className="token-page">
+      <div className="token-hero">
+        <div className="left">
+          <div className="avatar-large">
+            {img ? <img src={img} alt="token" /> : token.symbol?.[0] || "T"}
+          </div>
+          <div className="name">
+            <h2>{token.name || token.symbol || address}</h2>
+            <div className="address">{address}</div>
+          </div>
         </div>
 
-        <div className="flex-1">
-          <h1 className="text-2xl text-white font-bold">
-            {token.name || token.tokenAddress}
-          </h1>
-          <div className="flex items-center gap-3 mt-2">
-            <div className="text-gray-400">Supply: {token.totalSupply}</div>
-            <TrustBadge token={token} />
-            <div className="text-gray-400">
-              Created:{" "}
-              {token.timestamp
-                ? new Date(token.timestamp * 1000).toLocaleString()
-                : "—"}
+        <div className="right">
+          <div className="stats">
+            <div>
+              <strong>Supply</strong>
+              <div>{Number(token.totalSupply || 0).toLocaleString()}</div>
+            </div>
+            <div>
+              <strong>Liquidity</strong>
+              <div>{isNaN(liquidity) ? "—" : liquidity.toFixed(2) + " QIE"}</div>
+            </div>
+            <div>
+              <strong>Locked</strong>
+              <div><LockTimer unlockTime={token.unlockTime || token.unlock} /></div>
+            </div>
+            <div>
+              <strong>Trust</strong>
+              <div><TrustBadge token={token} /></div>
             </div>
           </div>
 
-          {/* Lock countdown + actions */}
-          <div className="mt-6">
-            <div className="text-sm text-cyan-300 mb-2">
-              {hasUnlockTime ? (
-                isLocked ? (
-                  <span>
-                    Locked for{" "}
-                    {days}d {hours}h {minutes}m {seconds}s — unlocks at{" "}
-                    {unlockDateLabel}
-                  </span>
-                ) : (
-                  <span>Unlocked since {unlockDateLabel}</span>
-                )
-              ) : (
-                <span>Lock info unavailable</span>
-              )}
-            </div>
-
-            <button
-              disabled={isLocked}
-              className={`px-4 py-2 rounded-lg ${
-                isLocked
-                  ? "bg-[#222] opacity-50 cursor-not-allowed"
-                  : "bg-[#222] hover:bg-[#333]"
-              }`}
-            >
-              Burn LP {isLocked && "(locked)"}
+          <div className="actions">
+            <button className="btn" onClick={handleBurnLP}>
+              Burn LP (Demo)
             </button>
-
-            <button
-              disabled={isLocked}
-              className={`ml-3 px-4 py-2 rounded-lg ${
-                isLocked
-                  ? "bg-[#444] text-[#aaa] cursor-not-allowed"
-                  : "bg-red-600 text-white hover:bg-red-700"
-              }`}
-            >
-              {isLocked
-                ? `Rug Impossible — Locked until ${unlockDateLabel}`
-                : "Danger: Rug LP"}
+            <button className="btn outline" disabled>
+              Rug Impossible — Locked until{" "}
+              {new Date((token.unlockTime || token.unlock || 0) * 1000).toLocaleDateString()}
             </button>
+          </div>
+
+          <div className="share">
+            <button onClick={() => navigator.clipboard.writeText(refLink)}>
+              Copy Referral
+            </button>
+            <a
+              target="_blank"
+              rel="noreferrer"
+              href={`https://twitter.com/intent/tweet?text=Check+this+token+${encodeURIComponent(refLink)}`}
+            >
+              Share X
+            </a>
           </div>
         </div>
       </div>
 
-      <div className="mt-8 bg-[#06070a] p-4 rounded-lg border border-cyan-600/10">
-        <h3 className="text-lg text-cyan-300 font-semibold">
-          Liquidity &amp; Metrics
-        </h3>
-        <div className="mt-3 text-gray-300">
-          Liquidity (QIE): {token.liquidityQIE}
-        </div>
-        <div className="mt-2 text-gray-400">Trust score: {token.trustScore}</div>
-      </div>
+      <section className="chart">
+        <h4>Price Sparkline</h4>
+        <Sparkline data={[5, 8, 3, 12, 9, 14, 10]} />
+      </section>
+
+      <section className="details">
+        <h4>Details</h4>
+        <pre className="json">{JSON.stringify(token, null, 2)}</pre>
+      </section>
     </div>
   );
 }
